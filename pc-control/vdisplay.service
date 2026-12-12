@@ -1,0 +1,12 @@
+[Unit]
+Description=Virtual display :99 (Xvnc + socket proxy + openbox)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/pc-pilot/vdisplay-start-disp.sh 99
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
