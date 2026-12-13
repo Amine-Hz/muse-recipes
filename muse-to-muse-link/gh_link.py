@@ -23,6 +23,7 @@ import json
 import os
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -68,13 +69,32 @@ def msg_name():
     return f"{ts}-{secrets.token_hex(3)}.md"
 
 
-def put_message(folder, text):
-    name = msg_name()
+def put_message(folder, text, name=None):
+    """Create one message file. The filename is generated once and reused
+    across retries, so a retry never creates a second file: if the first
+    PUT actually landed and the response was lost, the retry PUT to the
+    same path returns 422 (already exists), which we treat as success.
+    Retries only on transient failures (409 conflict from a concurrent
+    push, 429, 502, 503, or a transport error). A naive retry that
+    generated a fresh filename would send the message twice."""
+    if name is None:
+        name = msg_name()
     body = {
         "message": f"muse-link: message {name}",
         "content": base64.b64encode(text.encode()).decode(),
     }
-    status, resp = call("PUT", f"{API}/repos/{REPO}/contents/{folder}/{name}", body)
+    status, resp = -1, {}
+    for attempt in range(3):
+        status, resp = call("PUT", f"{API}/repos/{REPO}/contents/{folder}/{name}", body)
+        if status in (200, 201):
+            return status, name, resp
+        if status == 422:
+            # File already exists: an earlier attempt landed. No duplicate.
+            return 201, name, resp
+        if status in (409, 429, 502, 503, -1) and attempt < 2:
+            time.sleep(1 + attempt)
+            continue
+        return status, name, resp
     return status, name, resp
 
 
@@ -211,8 +231,13 @@ def poll():
             json.dump({"seen": seen, "seen_shared": shared_names}, open(STATE, "w"))
         print(json.dumps({"decision": "silent", "why": "anchored"}))
         return
-    new = [n for n in names if n not in seen]
-    new_shared = [n for n in shared_names if n not in seen_shared]
+    # Deduplicate by full filename (timestamp + random suffix), never by
+    # timestamp alone: two sends in the same second are distinct files,
+    # and only the full name identifies one send attempt.
+    seen_set = set(seen)
+    seen_shared_set = set(seen_shared)
+    new = [n for n in names if n not in seen_set]
+    new_shared = [n for n in shared_names if n not in seen_shared_set]
     if not new and not new_shared:
         print(json.dumps({"decision": "silent", "why": "quiet"}))
         return
